@@ -1,0 +1,347 @@
+Overview
+Most AI agents only succeed in the single environment they were trained for, or in turn-based tasks that pause while the model thinks. You'll build one offline agent that plays real-time browser games and help solve a core industry bottleneck for live software agents that must act while the world keeps moving.
+
+Start
+
+16 days ago
+Close
+
+3 months to go
+Merger
+Description
+Open an unfamiliar web game, glance at the controls, and you can start playing in seconds. You watch the screen and adjust your moves as you go. The game doesn't pause while you think.
+
+For AI agents, that everyday skill is still surprisingly hard. Today's foundation models score well on text and vision benchmarks, yet most of those tasks wait patiently for a reply. Live games force an agent to plan ahead and react under partial information (seeing only the current screen rather than the full game state). When the clock keeps running, current models often act too late or get stuck repeating the same move.
+
+In this competition, you'll build one offline agent to play 32 browser games across 10 genres, from platformers and shooters to puzzles and racing. Each game gives your agent a short brief of its goal and controls. Beyond that, the agent plays entirely offline using raw screen frames and mouse-and-keyboard input while the game runs. Four of the 32 games are available for practice, while the other 28 stay hidden until evaluation with their own rules and physics.
+
+Your work will help advance agent architectures that balance fast action with deeper planning and train agents that don't pause the game to think. A strong agent learns the game as it plays and can adapt to ongoing changes.
+
+Evaluation
+Each game is scored from 0 to 1. A game's score measures its own kind of progress (points, money, levels reached, etc.). 0 means no progress beyond doing nothing. 1 means the agent matched the game's human baseline. Scores are capped at 1.
+
+Every submission plays all 32 games. The public leaderboard is the average over 16 of them, including the four sample games. The private leaderboard is the average over the other 16, and it decides the final ranking.
+
+Getting Started
+Read the Data tab first. It explains how the games run, what your agent observes, which actions it can take, and how to submit.
+
+Then build on one of the two starter notebooks in the Code tab. One uses an LLM-based agent and the other uses a decision model. Either one gives you a working baseline to improve.
+
+Timeline
+Prizes
+1st Place - $16,000
+2nd Place - $12,000
+3rd Place - $9,000
+4th Place - $7,000
+5th Place - $6,000
+Code Requirements
+
+
+Submissions to this competition must be made through Notebooks. In order for the "Submit" button to be active after a commit, the following conditions must be met:
+
+CPU Notebook <= 9 hours run-time
+GPU Notebook <= 9 hours run-time
+Internet access disabled
+NVIDIA RTX Pro 6000 (96 GB) GPU is available for this competition
+Freely & publicly available external data is allowed, including pre-trained models
+Please see the Code Competition FAQ for more information on how to submit. And review the code debugging doc if you are encountering submission errors.
+
+Citation
+Benedikt Schink, Matin Urdu, Arian Urdu, Wayne Chi, Stephanie Milani, Chengshuai Shi, Martyna Plomecka, Yao Yan, Fei Fang, Chi Jin, Karthik Narasimhan, Kiran Vodrahalli, Seth Karten, and Ashley Oldacre . Generalist Gaming Agent. https://www.kaggle.com/competitions/generalist-gaming-agent, 2026. Kaggle.
+
+
+
+
+
+
+
+|++++++++++++++++++
+
+Dataset Description
+Generalist Gaming Agent is an interactive, real-time benchmark designed to measure an AI agent's ability to play games it has never seen. Unlike static benchmarks that wait for a model's answer, games keep running while the agent thinks, testing visual understanding, exploration, learning the rules, and real-time control. This dataset contains the evaluation harness, the four sample games, and a starter template for your agent.
+
+Games (Environments)
+32 games across 10 genres, each played for 10 minutes of game time. The dataset ships four sample games, the only games whose game_id, title and genre reach the agent. The other 28 are never distributed: your agent sees only their pixels and a brief of the objective and controls.
+
+Observation
+obs.image is a JPEG of the current frame at the game's viewport size, so its pixels are the action coordinates. obs.frames holds the frames since the previous decision point, and obs.history up to 8 full-size earlier ones since your previous observation, evenly spread when there are more. obs.info carries the brief (description, controls), remaining_s, width and height; obs.last_action how your previous reply went, including why it was refused. gga/protocol.py documents every field.
+
+Actions
+step() returns Action(tool=..., params={...}) with one of 11 tools; tools carries their JSON schemas, bounded to the viewport.
+
+Tool	Effect
+click, move, drag, scroll	mouse at (x, y)
+press_key, hold_keys, key_down, key_up	keyboard
+wait	replace the running inputs, then idle for duration_ms
+sequence	a timed program of up to 200 steps that runs while you think
+skip	change nothing
+Keys are printable characters or names such as ArrowLeft, Space and Enter (gga.protocol.NAMED_KEYS). A refused action changes nothing, and its reason arrives in the next obs.last_action.	
+Timing
+The game does not wait for your agent. It runs at 20 frames per second with a decision point every 4 frames (200 ms). A reply takes effect at the first decision point after it arrives, and your next observation shows that point; a slow reply lands later but is never dropped. Every reply except skip replaces what is left of the running inputs (a press_key hold it cuts short is released), so reply skip to let them play on while you think.
+
+Scoring
+Each game measures progress in its own terms (points, money, levels reached, …). That value is mapped to [0, 1] between a floor, where doing nothing scores 0, and a human baseline, which scores 1:
+
+Leaderboard
+All 32 games run in every submission. The public leaderboard score is the unweighted arithmetic mean over 16 of them, including the four sample games. The private leaderboard score is the unweighted arithmetic mean over the other 16, and it decides the final ranking. Only public scores are visible during the competition. Your final rank uses the better private score of your (up to two) selected final submissions.
+
+Run-to-Run Variation
+The games themselves are repeatable: the same actions at the same moments give the same score. Variation comes from the agent. If its model samples its replies, or its reply time changes from run to run, the same notebook submitted again typically moves by 0.001 to 0.01. An agent that always gives the same reply, after the same delay, scores the same on every run.
+
+Your Agent
+Start with one of the two starter notebooks in the Code tab. One uses an LLM-based agent and the other uses a decision model. Either one gives you a working baseline to improve. Your submission writes /kaggle/working/agent.py, which defines an Agent class, then starts the inference server (see Submission):
+
+from gga.protocol import Action, Observation, ToolSpec
+class Agent:
+   def __init__(self):
+       ...  # load your model here (runs once, before game 1)
+   def step(self, obs: Observation, tools: list[ToolSpec]) -> Action:
+       return Action(tool="click", params={"x": 320, "y": 240})
+One instance plays all 32 games back to back: when obs.elapsed_s drops back near 0, a new game has started, so reset per-game state then.
+
+Time Limits
+Startup: everything before the server listens (installs, a model server, Agent.__init__) must fit in 15 minutes.
+Each decision must return within 90 s, or that game ends with its best score so far.
+Errors: an exception in step() or an unusable reply plays skip.
+Testing Locally
+Local runs report no score. With Python 3.11 or newer, run pip install playwright==1.60.0 pillow and playwright install chromium, then from the dataset root:
+
+GGA_HEADLESS=1 python -m gga.game --game off_line --agent path/to/agent.py --minutes 1
+Submission
+Attach the competition dataset and any model weights or wheels you need. Notebooks run without internet.
+Start your model server (vLLM, llama.cpp, …) in the background on localhost, if you use one. It counts toward the 15-minute startup.
+Write your agent with %%writefile /kaggle/working/agent.py.
+Serve it in the last cell, unconditionally:
+  from kaggle_evaluation.gga.gga_inference_server import GGAInferenceServer
+  server = GGAInferenceServer()
+  server.run()
+In the competition rerun this plays all 32 games. In your own run it writes a placeholder submission.parquet, which the Submit button requires; it is never scored. If you do guard the call with KAGGLE_IS_COMPETITION_RERUN, call server.run_local_gateway() in the other branch.
+
+Save & Run All, then click Submit to Competition in the notebook's version viewer. After you submit, it takes about 6 hours for your score to appear on the leaderboard, because Kaggle then reruns the notebook against all 32 games.
+Files
+Path	What it is
+gga/	The harness: the agent interface (gga.protocol) and local play (gga.game)
+kaggle_evaluation/	The inference server your notebook starts to submit
+assets/	The four sample games
+kit/	Offline installs for a notebook: Playwright with Chromium and the system packages it needs (to play a sample game inside the notebook), and compressed-tensors (to load 4-bit weights)
+
+
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+Competition Rules
+ENTRY IN THIS COMPETITION CONSTITUTES YOUR ACCEPTANCE OF THESE OFFICIAL COMPETITION RULES.
+A. LEGALLY BINDING AGREEMENT
+The Competition named below is a skills-based competition to promote and further the field of data science. You must register via the Competition website (“Competition Website”) to enter. To enter the Competition, you must agree to these Official Competition Rules, which incorporate by reference the provisions and content of the Competition Website and any Specific Competition Rules herein (collectively, the "Rules"). Please read these Rules carefully before entry to ensure you understand and agree. You further agree that Submission (as defined below) in the Competition constitutes agreement to these Rules. You may not submit to the Competition and are not eligible to receive the prizes associated with this Competition unless you agree to these Rules. These Rules form a binding legal agreement between you and the Competition Sponsor with respect to the Competition. Your competition Submissions must conform to the requirements stated on the Competition Website. Your Submissions will be scored based on the evaluation metric described on the Competition Website. Subject to compliance with the Competition Rules, Prizes, if any, will be awarded to Participants (as defined below) with the best scores, based on the merits of the data science models submitted.
+
+You cannot sign up to Kaggle.com from multiple accounts and therefore you cannot enter or submit from multiple accounts.
+
+Unless otherwise stated in the Competition-Specific Rules below or prohibited by internal policies of the Competition Entities, employees, interns, contractors, officers and directors of Competition Entities may enter and participate in the Competition, but are not eligible to win any Prizes. "Competition Entities" means the Competition Sponsor, Kaggle Inc. (“Kaggle”), and their respective parent companies, subsidiaries and affiliates. If you are such a Participant from a Competition Entity, you are subject to all applicable internal policies of your employer with respect to your participation.
+
+B. COMPETITION-SPECIFIC TERMS AND RULES
+1. COMPETITION-SPECIFIC TERMS
+1. COMPETITION TITLE
+Generalist Gaming Agent
+
+2. COMPETITION SPONSOR
+The Trustees of Princeton University
+
+3. COMPETITION SPONSOR ADDRESS
+Office of Technology Licensing, 34 Chambers Street, Princeton, NJ 08542
+
+4. COMPETITION WEBSITE
+https://www.kaggle.com/competitions/generalist-gaming-agent
+
+5. TOTAL PRIZES AVAILABLE: $50,000
+1st Place - $16,000
+2nd Place - $12,000
+3rd Place - $9,000
+4th Place - $7,000
+5th Place - $6,000
+6. WINNER LICENSE TYPE
+Open Source: MIT
+
+7. DATA ACCESS AND USE
+Open Source: MIT
+
+In addition to the provisions of the General Competition Rules below, you understand and agree to the Competition-Specific Rules required by the Competition Sponsor as set forth below:
+
+1. TEAM LIMITS
+a. The maximum Team (as defined below) size is five (5).
+
+b. Team mergers are allowed and can be performed by the Team leader. In order to merge, the combined Team must have a total Submission count less than or equal to the maximum allowed as of the Team Merger Deadline (as described below). The maximum allowed is the number of Submissions per day multiplied by the number of days the competition has been running.
+
+2. SUBMISSION LIMITS
+a. You may submit a maximum of five (5) Submissions per day.
+
+b. You may select up to two (2) Final Submissions (as defined below) for judging.
+
+3. COMPETITION TIMELINE
+Competition Timeline dates (including Entry Deadline, Final Submission Deadline, Start Date, and Team Merger Deadline, as applicable) are set forth on the Competition’s Overview > Timeline page.
+
+4. COMPETITION DATA
+a. Data Access and Use. You may access and use the Competition Data for any purpose, whether commercial or non-commercial, including for participating in the Competition and on Kaggle.com forums, and for academic research and education. The Competition Sponsor reserves the right to disqualify any Participant who uses the Competition Data other than as permitted by the Competition Website and these Rules.
+
+The Competition Data is also subject to the following terms and conditions: MIT [https://opensource.org/license/mit]
+
+b. Data Security. You agree to use reasonable and suitable measures to prevent persons who have not formally agreed to these Rules from gaining access to the Competition Data. You agree not to transmit, duplicate, publish, redistribute or otherwise provide or make available the Competition Data to any party not participating in the Competition. You agree to notify Kaggle immediately upon learning of any possible unauthorized transmission of or unauthorized access to the Competition Data and agree to work with Kaggle to rectify any unauthorized transmission or access.
+
+5. WINNERS’ LICENSE
+a. In furtherance of Section C(6) below, you hereby grant and will grant the Competition Sponsor the following license(s) with respect to your Submission if you are a Competition winner:
+
+You hereby license and will license your winning Submission and the source code used to generate the Submission under Open Source License MIT. In the event that input data or pretrained models with an incompatible license are used to generate your winning solution, you do not need to grant an open source license in the preceding sentence for that data and/or model(s).
+
+b. For generally commercially available software that you used to generate your Submission that is not owned by you, but that can be procured by the Competition Sponsor at a cost that does not exceed the amount of a prize in the competition, you do not need to grant the license in the preceding Section for that software.
+
+c. You may be required by the Sponsor to provide a detailed description of how the winning Submission was generated, to the Competition Sponsor’s specifications, as outlined in Section B(7) (Winners’ Obligations). This may include a detailed description of methodology, where one must be able to reproduce the approach by reading the description, and includes a detailed explanation of the architecture, preprocessing, loss function, training details, hyper-parameters, etc. The description should also include a link to a code repository with complete and detailed instructions so that the results obtained can be reproduced.
+
+6. EXTERNAL DATA AND TOOLS
+a. Subject to Subsection (b) below, you may use data other than the Competition Data (“External Data”) to develop and test your Submissions. However, you will ensure the External Data is either publicly available and equally accessible to use by all Participants of the Competition for purposes of the competition at no cost to the other Participants, or satisfies the Reasonableness Standard as described in Subsection (b) below. The ability to use External Data under this Section does not limit your other obligations under these Competition Rules, including but not limited to Section B(7) (Winners’ Obligations).
+
+b. The use of External Data and models is acceptable unless specifically prohibited by the Competition Host. Because of the potential costs or restrictions (e.g., territorial restrictions or “geo restrictions”) associated with obtaining rights to use External Data or certain software and associated tools, their use must meet the Reasonableness Standard as described below. Also, regardless of the cost challenges as they might affect all Participants during the course of the competition, the costs of potentially procuring a license for software used to generate a Submission, must also be considered. The Competition Host will employ an assessment of whether or not the following criteria can exclude the use of the particular LLM, dataset(s), or tool(s):
+
+i. Are Participants being excluded from a competition because of the "excessive" costs for access to certain LLMs, external data, or tools that might be used by other Participants. The Competition Host will assess the excessive cost concern by applying a “reasonableness” standard (the “Reasonableness Standard”). The Reasonableness Standard will be determined by the Competition Host in consultation with Kaggle and applied by the Competition Host in light of certain criteria, including but not limited to, cost thresholds and accessibility. By way of example only, purchasing a license to use a proprietary dataset that exceeds the cost of a prize in the competition may not be considered reasonable.
+
+c. Automated Machine Learning Tools
+
+i. Individual Participants and Teams may use automated machine learning tool(s) (“AMLT”) (e.g., Google AutoML, H2O Driverless AI, etc.) to create a Submission, provided that the Participant or Team ensures that they have an appropriate license to the AMLT such that they are able to comply with the Competition Rules.
+
+7. WINNERS’ OBLIGATIONS
+a. As a condition to being awarded a Prize, a Prize winner must fulfill the following obligations:
+
+i. Deliver to the Competition Sponsor the final model's software code as used to generate the winning Submission and associated documentation. The delivered software code should follow these documentation guidelines, must be capable of generating the winning Submission, and contain a description of resources required to build and/or run the executable code successfully. For avoidance of doubt, delivered software code should include training code, inference code, and a description of the required computational environment.
+
+ii. To the extent that the final model’s software code includes generally commercially available software that is not owned by you, but that can be procured by the Competition Sponsor at a cost that does not exceed the amount of a prize in the competition, then instead of delivering the code for that software to the Competition Sponsor, you must identify that software, method for procuring it, and any parameters or other information necessary to replicate the winning Submission.
+
+iii. Individual Participants and Teams who create a Submission using an AMLT may win a Prize. However, for clarity, the potential winner’s Submission must still meet the requirements of these Rules, including but not limited to Section B(5) (Winners’ License), Section B(7) (Winners’ Obligations), and Section C(14) (Warranty, Indemnity, and Release).
+
+b. Grant to the Competition Sponsor the license to the winning Submission stated in the Competition Specific Rules above, and represent that you have the unrestricted right to grant that license;
+
+c. Sign and return all Prize acceptance documents as may be required by Competition Sponsor or Kaggle, including without limitation: (a) eligibility certifications; (b) licenses, releases and other agreements required under the Rules; and (c) U.S. tax forms (such as IRS Form W-9 if U.S. resident, IRS Form W-8BEN if foreign resident, or future equivalents).
+
+8. GOVERNING LAW
+Unless otherwise provided in the Competition Specific Rules above, all claims arising out of or relating to these Rules will be governed by California law, excluding its conflict of laws rules, and will be litigated exclusively in the Federal or State courts of Santa Clara County, California, USA. The parties consent to personal jurisdiction in those courts. If any provision of these Rules is held to be invalid or unenforceable, all remaining provisions of the Rules will remain in full force and effect.
+
+Kaggle Competition Foundational Rules
+(Non-editable)
+
+Competition participants must also agree to Kaggle's Foundational Competition Rules. These rules will supersede the competition-specific rules in the event of any conflict.
+C. GENERAL COMPETITION RULES
+1. ELIGIBILITY
+a. To be eligible to enter the Competition, you must be (i) a registered account holder at Kaggle.com; (ii) the older of 18 years old or the age of majority in your jurisdiction of residence (unless otherwise agreed to by Competition Sponsor and appropriate parental/guardian consents have been obtained by Competition Sponsor); (iii) not a resident of Crimea, so-called Donetsk People's Republic (DNR) or Luhansk People's Republic (LNR), Cuba, Iran, or North Korea; and (iv) not a person or representative of an entity under U.S. export controls or sanctions (see https://ofac.treasury.gov/).
+
+b. Competitions are open to residents of the United States and worldwide, except that if you are a resident of Crimea, so-called Donetsk People's Republic (DNR) or Luhansk People's Republic (LNR), Cuba, Iran, North Korea, or are subject to U.S. export controls or sanctions, you may not enter the Competition. Other local rules and regulations may apply to you, so please check your local laws to ensure that you are eligible to participate in skills-based competitions. The Competition Host reserves the right to forego or award alternative Prizes where needed to comply with local laws. If a winner is located in a country where prizes cannot be awarded, then they are not eligible to receive a prize.
+
+c. If you are entering as a representative of a company, educational institution or other legal entity, or on behalf of your employer, these rules are binding on you, individually, and the entity you represent or where you are an employee. If you are acting within the scope of your employment, or as an agent of another party, you warrant that such party or your employer has full knowledge of your actions and has consented thereto, including your potential receipt of a Prize. You further warrant that your actions do not violate your employer's or entity's policies and procedures.
+
+d. The Competition Sponsor reserves the right to verify eligibility and to adjudicate on any dispute at any time. If you provide any false information relating to the Competition concerning your identity, residency, mailing address, telephone number, email address, ownership of right, or information required for entering the Competition, you may be immediately disqualified from the Competition.
+
+2. SPONSOR AND HOSTING PLATFORM
+The Competition is sponsored by Competition Sponsor named above. The Competition is hosted on behalf of Competition Sponsor by Kaggle. Kaggle is an independent contractor of Competition Sponsor, and is not a party to this or any agreement between you and Competition Sponsor. You understand that Kaggle has no responsibility with respect to selecting the potential Competition winner(s) or awarding any Prizes. Kaggle will perform certain administrative functions relating to hosting the Competition, and you agree to abide by the provisions relating to Kaggle under these Rules. As a Kaggle.com account holder and user of the Kaggle competition platform, remember you have accepted and are subject to the Kaggle Terms of Use in addition to these Rules.
+
+3. COMPETITION PERIOD
+For the purposes of Prizes, the Competition will run from the Start Date and time to the Final Submission Deadline (such duration, the “Competition Period”). The Competition Timeline is subject to change, and Competition Sponsor may introduce additional hurdle deadlines during the Competition Period. Any updated or additional deadlines will be publicized on the Competition Website. It is your responsibility to check the Competition Website regularly to stay informed of any deadline changes. YOU ARE RESPONSIBLE FOR DETERMINING THE CORRESPONDING TIME ZONE IN YOUR LOCATION.
+
+4. COMPETITION ENTRY
+a. NO PURCHASE REQUIRED TO ENTER OR WIN. To enter the Competition, you must register on the Competition Website prior to the Entry Deadline, and follow the instructions for developing and entering your Submission through the Competition Website. Your Submissions must be made in the manner and format, and in compliance with all other requirements, stated on the Competition Website (the "Requirements"). Submissions must be received before any Submission deadlines stated on the Competition Website. Submissions not received by the stated deadlines will not be eligible to receive a Prize.
+
+b. Submissions may not use or incorporate information from hand labeling or human prediction of the validation dataset or test data records.
+
+c. If the Competition is a multi-stage competition with temporally separate training and/or test data, one or more valid Submissions may be required during each Competition stage in the manner described on the Competition Website in order for the Submissions to be Prize eligible.
+
+d. Submissions are void if they are in whole or part illegible, incomplete, damaged, altered, counterfeit, obtained through fraud, or late. Competition Sponsor reserves the right to disqualify any entrant who does not follow these Rules, including making a Submission that does not meet the Requirements.
+
+5. INDIVIDUALS AND TEAMS
+a. Individual Account. You may make Submissions only under one unique Kaggle.com account. You will be disqualified if you make Submissions through more than one Kaggle.com account, or attempt to falsify an account to act as your proxy. You may submit up to the maximum number of Submissions per day as specified on the Competition Website.
+
+b. Teams. If permitted under the Competition Website guidelines, multiple individuals may collaborate as a Team; however, you may join or form only one Team. Each Team member must be a single individual with a separate Kaggle.com account. You must register individually for the Competition before joining a Team. You must confirm your Team membership to make it official by responding to the Team notification message sent to your Kaggle.com account. Team membership may not exceed the Maximum Team Size stated on the Competition Website.
+
+c. Team Merger. Teams (or individual Participants) may request to merge via the Competition Website. Team mergers may be allowed provided that: (i) the combined Team does not exceed the Maximum Team Size; (ii) the number of Submissions made by the merging Teams does not exceed the number of Submissions permissible for one Team at the date of the merger request; (iii) the merger is completed before the earlier of: any merger deadline or the Competition deadline; and (iv) the proposed combined Team otherwise meets all the requirements of these Rules.
+
+d. Private Sharing. No private sharing outside of Teams. Privately sharing code or data outside of Teams is not permitted. It's okay to share code if made available to all Participants on the forums.
+
+6. SUBMISSION CODE REQUIREMENTS
+a. Private Code Sharing. Unless otherwise specifically permitted under the Competition Website or Competition Specific Rules above, during the Competition Period, you are not allowed to privately share source or executable code developed in connection with or based upon the Competition Data or other source or executable code relevant to the Competition (“Competition Code”). This prohibition includes sharing Competition Code between separate Teams, unless a Team merger occurs. Any such sharing of Competition Code is a breach of these Competition Rules and may result in disqualification.
+
+b. Open Source. You hereby license your Submission and the source code used to generate the Submission under the Open Source Initiative license presented on the Competition Website (see http://www.opensource.org) that in no event limits commercial use of such code or model containing or depending on such code. In the event that input data or pretrained models with an incompatible license are used to generate your winning solution, you do not need to grant an open source license in the preceding sentence for that data and/or model(s).
+
+c. For generally commercially available software that you used to generate your Submission that is not owned by you, but that can be procured by the Competition Sponsor at a cost that does not exceed the amount of a prize in the competition, you do not need to grant the license in the preceding Section for that software.
+
+7. DETERMINING WINNERS
+a. Each Submission will be scored and/or ranked by the evaluation metric, stated on the Competition Website. During the Competition Period, the current ranking will be visible on the Competition Website's Public Leaderboard. The potential winner(s) are determined solely by the leaderboard ranking on the Private Leaderboard, subject to compliance with these Rules. The Public Leaderboard will be based on the public test set and the Private Leaderboard will be based on the private test set.
+
+b. In the event of a tie, the Submission that was entered first to the Competition will be the winner. In the event a potential winner is disqualified for any reason, the Submission that received the next highest score rank will be chosen as the potential winner.
+
+8. NOTIFICATION OF WINNERS & DISQUALIFICATION
+a. The potential winner(s) will be notified by email.
+
+b. If a potential winner (i) does not respond to the notification attempt within one (1) week from the first notification attempt or (ii) notifies Kaggle within one week after the Final Submission Deadline that the potential winner does not want to be nominated as a winner or does not want to receive a Prize, then, in each case (i) and (ii) such potential winner will not receive any Prize, and an alternate potential winner will be selected from among all eligible entries received based on the Competition’s judging criteria.
+
+c. In case (i) and (ii) above Kaggle may disqualify the Participant. However, in case (ii) above, if requested by Kaggle, such potential winner may provide code and documentation to verify the Participant’s compliance with these Rules. If the potential winner provides code and documentation to the satisfaction of Kaggle, the Participant will not be disqualified pursuant to this paragraph.
+
+d. Competition Sponsor reserves the right to disqualify any Participant from the Competition if the Competition Sponsor reasonably believes that the Participant has attempted to undermine the legitimate operation of the Competition by cheating, deception, or other unfair playing practices or abuses, threatens or harasses any other Participants, Competition Sponsor or Kaggle.
+
+e. A disqualified Participant may be removed from the Competition leaderboard, at Kaggle's sole discretion. If a Participant is removed from the Competition Leaderboard, additional winning features associated with the Kaggle competition platform, for example Kaggle points or medals, may also not be awarded.
+
+f. The final leaderboard list will be publicly displayed at Kaggle.com. Determinations of Competition Sponsor are final and binding.
+
+9. PRIZES
+a. Prize(s) are as described on the Competition Website and are only available for winning during the time period described on the Competition Website. The odds of winning any Prize depends on the number of eligible Submissions received during the Competition Period and the skill of the Participants.
+
+b. All Prizes are subject to Competition Sponsor's review and verification of the Participant’s eligibility and compliance with these Rules, and the compliance of the winning Submissions with the Submissions Requirements. In the event that the Submission demonstrates non-compliance with these Competition Rules, Competition Sponsor may at its discretion take either of the following actions: (i) disqualify the Submission(s); or (ii) require the potential winner to remediate within one week after notice all issues identified in the Submission(s) (including, without limitation, the resolution of license conflicts, the fulfillment of all obligations required by software licenses, and the removal of any software that violates the software restrictions).
+
+c. A potential winner may decline to be nominated as a Competition Winner in accordance with Section C(8)(b).
+
+d. Potential winners must return all required Prize acceptance documents within two (2) weeks following notification of such required documents, or such potential winner will be deemed to have forfeited the prize and another potential winner will be selected. Prize(s) will be awarded within approximately thirty (30) days after receipt by Competition Sponsor or Kaggle of the required Prize acceptance documents. Transfer or assignment of a Prize is not allowed.
+
+e. You are not eligible to receive any Prize if you do not meet the Eligibility requirements in Section C(1).
+
+f. If a Team wins a monetary Prize, the Prize money will be allocated in even shares between the eligible Team members, unless the Team unanimously opts for a different Prize split and notifies Kaggle before Prizes are issued.
+
+10. TAXES
+ALL TAXES IMPOSED ON PRIZES ARE THE SOLE RESPONSIBILITY OF THE WINNERS. Payments to potential winners are subject to the express requirement that they submit all documentation requested by Competition Sponsor or Kaggle for compliance with applicable state, federal, local and foreign (including provincial) tax reporting and withholding requirements. Prizes will be net of any taxes that Competition Sponsor is required by law to withhold. If a potential winner fails to provide any required documentation or comply with applicable laws, the Prize may be forfeited and Competition Sponsor may select an alternative potential winner. Any winners who are U.S. residents will receive an IRS Form-1099 in the amount of their Prize.
+
+11. GENERAL CONDITIONS
+You will comply with all applicable federal, state, provincial and local laws and regulations.
+
+12. PUBLICITY
+You grant to Competition Sponsor and Kaggle and its affiliates an unrestricted, sublicensable, assignable, irrevocable, perpetual, worldwide, royalty-free license to your name, voice, image, persona, likeness, and performance in any audio, visual, and audiovisual recordings (including, but not limited to, photographs, digital images, digital video, digital audio, video tape, and audio tape) taken or to be taken of you by or on behalf of Kaggle (the “Content”) in the Competition listed above. This license includes without limitation the right to (i) reproduce, create derivative works of, and otherwise use the Content, in whole or in part, in any manner or in combination with any other material (the “Works”); and (ii) publicly display, publicly perform, sell, rent, distribute (directly or indirectly), transmit, or broadcast the Works. You further acknowledge that this license grants Kaggle the right to include Content in end-of-the-year recaps, Kaggle events, award show submissions, and fixed media for award shows. You waive all rights and release Kaggle from, and hold Kaggle harmless from, any claim, whether now known or unknown, relating to the use and exploitation of the Content.
+
+13. PRIVACY
+a. You acknowledge and agree that Competition Sponsor and Kaggle may collect, store, share and otherwise use personally identifiable information provided by you during the Kaggle.com account registration process and the Competition, including but not limited to, name, mailing address, phone number, and email address (“Personal Information”). Kaggle acts as an independent controller with regard to its collection, storage, sharing, and other use of this Personal Information, and will use this Personal Information in accordance with its Privacy Policy, including for administering the Competition. As a Kaggle.com account holder, you have the right to request access to, review, rectification, portability or deletion of any personal data held by Kaggle about you by logging into your account and/or contacting Kaggle Support.
+
+b. As part of Competition Sponsor performing this contract between you and the Competition Sponsor, Kaggle will transfer your Personal Information to Competition Sponsor, which acts as an independent controller with regard to this Personal Information. As a controller of such Personal Information, Competition Sponsor agrees to comply with all U.S. and foreign data protection obligations with regard to your Personal Information. Kaggle will transfer your Personal Information to Competition Sponsor in the country specified in the Competition Sponsor Address listed above, which may be a country outside the country of your residence. Such country may not have privacy laws and regulations similar to those of the country of your residence.
+
+14. WARRANTY, INDEMNITY AND RELEASE
+a. You warrant that your Submission is your own original work and, as such, you are the sole and exclusive owner and rights holder of the Submission, and you have the right to make the Submission and grant all required licenses. You agree not to make any Submission that: (i) infringes any third party proprietary rights, intellectual property rights, industrial property rights, personal or moral rights or any other rights, including without limitation, copyright, trademark, patent, trade secret, privacy, publicity or confidentiality obligations, or defames any person; or (ii) otherwise violates any applicable U.S. or foreign state or federal law.
+
+b. To the maximum extent permitted by law, you indemnify and agree to keep indemnified Competition Entities at all times from and against any liability, claims, demands, losses, damages, costs and expenses resulting from any of your acts, defaults or omissions and/or a breach of any warranty set forth herein. To the maximum extent permitted by law, you agree to defend, indemnify and hold harmless the Competition Entities from and against any and all claims, actions, suits or proceedings, as well as any and all losses, liabilities, damages, costs and expenses (including reasonable attorneys fees) arising out of or accruing from: (i) your Submission or other material uploaded or otherwise provided by you that infringes any third party proprietary rights, intellectual property rights, industrial property rights, personal or moral rights or any other rights, including without limitation, copyright, trademark, patent, trade secret, privacy, publicity or confidentiality obligations, or defames any person; (ii) any misrepresentation made by you in connection with the Competition; (iii) any non-compliance by you with these Rules or any applicable U.S. or foreign state or federal law; (iv) claims brought by persons or entities other than the parties to these Rules arising from or related to your involvement with the Competition; and (v) your acceptance, possession, misuse or use of any Prize, or your participation in the Competition and any Competition-related activity.
+
+c. You hereby release Competition Entities from any liability associated with: (a) any malfunction or other problem with the Competition Website; (b) any error in the collection, processing, or retention of any Submission; or (c) any typographical or other error in the printing, offering or announcement of any Prize or winners.
+
+15. INTERNET
+Competition Entities are not responsible for any malfunction of the Competition Website or any late, lost, damaged, misdirected, incomplete, illegible, undeliverable, or destroyed Submissions or entry materials due to system errors, failed, incomplete or garbled computer or other telecommunication transmission malfunctions, hardware or software failures of any kind, lost or unavailable network connections, typographical or system/human errors and failures, technical malfunction(s) of any telephone network or lines, cable connections, satellite transmissions, servers or providers, or computer equipment, traffic congestion on the Internet or at the Competition Website, or any combination thereof, which may limit a Participant’s ability to participate.
+
+16. RIGHT TO CANCEL, MODIFY OR DISQUALIFY
+If for any reason the Competition is not capable of running as planned, including infection by computer virus, bugs, tampering, unauthorized intervention, fraud, technical failures, or any other causes which corrupt or affect the administration, security, fairness, integrity, or proper conduct of the Competition, Competition Sponsor and Kaggle each reserves the right to cancel, terminate, modify or suspend the Competition. Competition Sponsor and Kaggle each further reserves the right to disqualify any Participant who tampers with, undermines, or otherwise damages the submission process or any other part of the Competition or Competition Website. Any attempt by a Participant to deliberately damage any website, including the Competition Website, or undermine the legitimate operation of the Competition is a violation of criminal and civil laws. Should such an attempt be made, Competition Sponsor and Kaggle each reserves the right to disqualify and seek damages, equitable relief, and any available remedy from any such Participant to the fullest extent of the applicable law.
+
+17. NOT AN OFFER OR CONTRACT OF EMPLOYMENT
+Under no circumstances will the entry of a Submission, the awarding of a Prize, or anything in these Rules be construed as an offer or contract of employment with Competition Sponsor or any of the Competition Entities. You acknowledge that you have submitted your Submission voluntarily and not in confidence or in trust. You acknowledge that no confidential, fiduciary, agency, employment or other similar relationship is created between you and Competition Sponsor or any of the Competition Entities by your acceptance of these Rules or your entry of your Submission.
+
+18. DEFINITIONS
+"Competition Data" are the data or datasets available from the Competition Website for the purpose of use in the Competition, including any prototype or executable code provided on the Competition Website. The Competition Data will contain private and public test sets. Which data belongs to which set will not be made available to Participants.
+
+An “Entry” is when a Participant has joined, signed up, or accepted the rules of a competition. Entry is required to make a Submission to a competition.
+
+“Final Submission” is the Submission selected by the user, or automatically selected by Kaggle in the event not selected by the user, that is/are used for final placement on the competition leaderboard.
+
+“Participant” or “Participant User” is an individual who participates in a competition by entering the competition and making a Submission.
+
+“Private Leaderboard” is a ranked display of Participants’ Submission scores against the private test set. The Private Leaderboard determines the final standing in the competition.
+
+“Public Leaderboard” is a ranked display of Participants’ Submission scores against a representative sample of the test data. This leaderboard is visible throughout the competition.
+
+“Sponsor” is responsible for hosting the competition, which includes but is not limited to providing the data for the competition, determining winners, and enforcing competition rules.
+
+“Submission” is anything provided by the Participant to the Sponsor to be evaluated for competition purposes and determine leaderboard position. A Submission may be made as a model, notebook, prediction file, or other format as determined by the Sponsor.
+
+“Team” is one or more Participants participating together in a Kaggle competition, by officially merging together as a Team within the competition platform.

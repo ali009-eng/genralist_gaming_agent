@@ -1,0 +1,23 @@
+# Python / environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Local run artifacts & logs
+runs/
+*.log
+*.webm
+
+# Competition data (re-download via Kaggle CLI; exceeds GitHub 100MB limit & Kaggle data rules)
+generalist-gaming-agent.zip
+assets/
+kit/
+gga/
+kaggle_evaluation/
+games.json
+assets.sha256
+dataset_provenance.json
+__init__.py
