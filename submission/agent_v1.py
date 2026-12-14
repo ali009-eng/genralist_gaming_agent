@@ -21,12 +21,15 @@ from gga.protocol import Action, Observation, ToolSpec, validate
 DEFAULT_MODEL_PATH = (
     "/kaggle/input/models/dangkhoa2016/qwen-qwen3-vl-8b-instruct/transformers/default/1"
 )
-MAX_IMAGE_SIDE = 640
+MAX_IMAGE_SIDE = 448
 MAX_HISTORY_TURNS = 4
 MIN_PROGRAM_LEFT_FOR_SKIP_S = 0.15
 
 SYSTEM_PROMPT = """You are playing a browser game in real time from raw screenshots.
-Read the game description and controls carefully, then output ONE JSON object for the next action.
+Read the game description, controls, and screenshot carefully, then output ONE JSON object.
+
+Output format (keep "thought" under 12 words):
+{"thought":"what you see on screen and next move","tool":"...","params":{...}}
 
 Available tools:
 1. click: {"tool":"click","params":{"x":int,"y":int,"button":"left"}} (button optional: left|middle|right)
@@ -46,8 +49,10 @@ Available tools:
 Rules:
 - ALL x, y, x2, y2 coordinates MUST be normalized integers from 0 to 1000 ((0,0)=top-left, (500,500)=center, (1000,1000)=bottom-right).
 - Key names: lowercase letters like "w", "a", "s", "d", "r", or named keys like "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "Enter", "Escape", "Shift".
-- For real-time movement/action games, prefer `sequence` (around 400-1000 ms) or `hold_keys` over tiny 100 ms taps.
-- For menus, title screens, or game-over screens, click the Play/Start/OK button or press Space/Enter/R as described in Controls.
+- ONLY press Space/Enter/Play when the screenshot actually shows a title, menu, or game-over screen!
+- Once gameplay is active, NEVER repeat start keys—use the movement/aim/action keys from Controls (e.g. Arrow keys, WASD, mouse move/click).
+- When starting a game with Space/Enter/click, use a sequence with a 250ms wait step afterward so the next observation sees the game started.
+- For real-time movement/action games, prefer `sequence` (around 400-800 ms) or `hold_keys` over tiny 100 ms taps.
 - Reply with ONLY valid JSON. No markdown, no extra text."""
 
 
@@ -185,7 +190,7 @@ class Agent:
         parts.append("Return ONLY one JSON action.")
         return "\n".join(parts)
 
-    def _infer(self, obs: Observation, event: str | None) -> tuple[str, dict[str, Any], str]:
+    def _infer(self, obs: Observation, event: str | None) -> tuple[str, dict[str, Any], str, str]:
         pil_img = _resize_jpeg_to_pil(obs.image)
         user_text = self._build_user_text(obs, event)
         messages = [
@@ -209,17 +214,18 @@ class Agent:
         with self._torch.inference_mode():
             out_ids = self.model.generate(
                 **inputs,
-                max_new_tokens=160,
+                max_new_tokens=180,
                 do_sample=False,
             )
         trimmed = out_ids[0, inputs["input_ids"].shape[1] :]
         raw_text = self.processor.decode(trimmed, skip_special_tokens=True)
         parsed = _extract_json(raw_text)
+        thought = str(parsed.get("thought", ""))
         tool = str(parsed["tool"])
         params = parsed.get("params") or {}
         if not isinstance(params, dict):
             raise ValueError(f"params must be a dict, got {type(params).__name__}")
-        return tool, params, raw_text
+        return tool, params, thought, raw_text
 
     def step(self, obs: Observation, tools: list[ToolSpec]) -> Action:
         event = self._detect_new_or_restarted_game(obs)
@@ -241,12 +247,12 @@ class Agent:
 
         t0 = time.monotonic()
         try:
-            tool, raw_params, raw_text = self._infer(obs, event)
+            tool, raw_params, thought, raw_text = self._infer(obs, event)
             scaled_params = _scale_params(tool, raw_params, width, height)
             checked_params = validate(tool, scaled_params, width, height)
             latency_s = round(time.monotonic() - t0, 3)
             self.recent_actions.append(f"{tool}({json.dumps(checked_params)})")
-            return Action(tool, checked_params, {"latency_s": latency_s, "raw": raw_text[:300]})
+            return Action(tool, checked_params, {"latency_s": latency_s, "thought": thought[:120], "raw": raw_text[:300]})
         except Exception as exc:
             latency_s = round(time.monotonic() - t0, 3)
             self.recent_actions.append(f"ERROR:{type(exc).__name__}")
