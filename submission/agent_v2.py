@@ -23,8 +23,9 @@ MAX_IMAGE_SIDE = 448
 MAX_HISTORY_TURNS = 4
 MIN_PROGRAM_LEFT_FOR_SKIP_S = 0.15
 MOTION_MAX_EMA_S = 0.50
-MOTION_DIFF_MIN = 1.0
-MOTION_DIFF_MAX = 15.0
+MOTION_CELL_DELTA = 6
+MOTION_CELLS_MIN = 2
+MOTION_CELLS_MAX = 2500
 STUCK_CELL_DELTA = 8
 STUCK_MIN_CHANGED = 2
 
@@ -48,8 +49,8 @@ Tools and required params:
 Rules:
 - First set "screen" to "menu", "playing", or "gameover" based ONLY on the screenshot.
 - If asked for "pacing", pick "realtime" for action/racing/shooting/dodging/platformer games or "turn_based" for turn-based/puzzle/board/slow strategy games.
-- If "screen" is "playing", NEVER press Space/Enter to start—use the gameplay controls (e.g. Arrow keys, WASD, mouse move/click).
-- If "screen" is "menu" or "gameover", press Space/Enter/R or click Play/Start/OK as described in Controls (add a 250ms wait step after starting).
+- If "screen" is "playing": NEVER use start/restart keys (like Space/Enter/R unless Controls explicitly uses them during gameplay). Use ONLY active movement/aim/fire/action controls from Controls.
+- If "screen" is "menu" or "gameover": follow Controls strictly—if it says press a key (e.g. Space, Enter, R), use `press_key` (or `sequence` with a 250ms wait); if it says click a button, use `click`.
 - ALL x, y, x2, y2 MUST be normalized integers 0..1000 ((0,0)=top-left, (500,500)=center, (1000,1000)=bottom-right).
 - Keys: lowercase letters ("w","a","s","d","r") or named keys ("ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Space","Enter","Escape","Shift").
 - When pacing is "realtime", prefer `sequence` (400-800ms) or `hold_keys`.
@@ -160,8 +161,8 @@ def _pick_motion_jpeg(
     if prev_jpeg is None or prev_jpeg == obs.image:
         return None
     c_thumb = curr_thumb if curr_thumb is not None else _thumb64(obs.image)
-    diff = _mad(_thumb64(prev_jpeg), c_thumb)
-    if not (MOTION_DIFF_MIN <= diff <= MOTION_DIFF_MAX):
+    changed = _changed_cells(_thumb64(prev_jpeg), c_thumb, delta=MOTION_CELL_DELTA)
+    if not (MOTION_CELLS_MIN <= changed <= MOTION_CELLS_MAX):
         return None
     return prev_jpeg
 
@@ -245,6 +246,7 @@ class Agent:
     def _reset_game_state(self) -> None:
         self.turn = 0
         self.game_pacing: str | None = None
+        self.last_screen: str | None = None
         self.active_program_total_s: float | None = 0.0
         self.recent_actions: list[str] = []
         self.last_decision_thumb: bytes | None = None
@@ -413,10 +415,18 @@ class Agent:
             if tool != "skip":
                 self.active_program_total_s = None
 
-            summary = f"{tool}({json.dumps(checked_params)})"
+            # Clear history across menu <-> gameplay transitions so start/menu moves aren't echoed.
+            is_playing = screen == "playing"
+            was_playing = self.last_screen == "playing"
+            if self.last_screen is not None and is_playing != was_playing:
+                self.recent_actions.clear()
+            self.last_screen = screen
+
+            # Store unscaled 0..1000 raw_params in recent_actions so VLM doesn't double-scale coords.
+            raw_summary = f"{tool}({json.dumps(raw_params)})"
             self.last_sent_tool = tool
-            self.last_sent_summary = summary
-            self.recent_actions.append(f"[{screen}] {summary}")
+            self.last_sent_summary = raw_summary
+            self.recent_actions.append(f"[{screen}] {raw_summary}")
             return Action(
                 tool,
                 checked_params,
