@@ -6,7 +6,6 @@ Requires a vLLM OpenAI-compatible server listening on http://127.0.0.1:8000/v1
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import json
 import os
@@ -23,6 +22,11 @@ DEFAULT_VLLM_MODEL = "qwen3-vl"
 MAX_IMAGE_SIDE = 448
 MAX_HISTORY_TURNS = 4
 MIN_PROGRAM_LEFT_FOR_SKIP_S = 0.15
+MOTION_MAX_EMA_S = 0.50
+MOTION_DIFF_MIN = 1.0
+MOTION_DIFF_MAX = 15.0
+STUCK_CELL_DELTA = 8
+STUCK_MIN_CHANGED = 2
 
 SYSTEM_PROMPT = """You are playing a real-time browser game from raw screenshots.
 Read the game description, controls, and screenshot, then output ONE JSON action.
@@ -43,12 +47,56 @@ Tools and required params:
 
 Rules:
 - First set "screen" to "menu", "playing", or "gameover" based ONLY on the screenshot.
+- If asked for "pacing", pick "realtime" for action/racing/shooting/dodging/platformer games or "turn_based" for turn-based/puzzle/board/slow strategy games.
 - If "screen" is "playing", NEVER press Space/Enter to start—use the gameplay controls (e.g. Arrow keys, WASD, mouse move/click).
 - If "screen" is "menu" or "gameover", press Space/Enter/R or click Play/Start/OK as described in Controls (add a 250ms wait step after starting).
 - ALL x, y, x2, y2 MUST be normalized integers 0..1000 ((0,0)=top-left, (500,500)=center, (1000,1000)=bottom-right).
 - Keys: lowercase letters ("w","a","s","d","r") or named keys ("ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Space","Enter","Escape","Shift").
-- For real-time movement, prefer `sequence` (400-800ms) or `hold_keys`.
+- When pacing is "realtime", prefer `sequence` (400-800ms) or `hold_keys`.
 - Output compact single-line JSON with no extra spaces or newlines."""
+
+_PARAMS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
+        "x2": {"type": "integer"},
+        "y2": {"type": "integer"},
+        "button": {"type": "string", "enum": ["left", "middle", "right"]},
+        "dx": {"type": "integer"},
+        "dy": {"type": "integer"},
+        "key": {"type": "string"},
+        "keys": {"type": "array", "items": {"type": "string"}},
+        "hold_ms": {"type": "integer"},
+        "duration_ms": {"type": "integer"},
+        "release_inputs": {"type": "boolean"},
+        "steps": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "keys": {"type": "array", "items": {"type": "string"}},
+                    "buttons": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["left", "middle", "right"]},
+                    },
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "duration_ms": {"type": "integer"},
+                },
+                "required": ["duration_ms"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "additionalProperties": False,
+}
+
+_TOOL_ENUM = [
+    "click", "move", "drag", "scroll",
+    "press_key", "hold_keys", "key_down", "key_up",
+    "wait", "sequence", "skip",
+]
 
 ACTION_JSON_SCHEMA: dict[str, Any] = {
     "name": "gga_action",
@@ -56,67 +104,66 @@ ACTION_JSON_SCHEMA: dict[str, Any] = {
     "schema": {
         "type": "object",
         "properties": {
-            "screen": {
-                "type": "string",
-                "enum": ["menu", "playing", "gameover"],
-            },
-            "tool": {
-                "type": "string",
-                "enum": [
-                    "click",
-                    "move",
-                    "drag",
-                    "scroll",
-                    "press_key",
-                    "hold_keys",
-                    "key_down",
-                    "key_up",
-                    "wait",
-                    "sequence",
-                    "skip",
-                ],
-            },
-            "params": {
-                "type": "object",
-                "properties": {
-                    "x": {"type": "integer"},
-                    "y": {"type": "integer"},
-                    "x2": {"type": "integer"},
-                    "y2": {"type": "integer"},
-                    "button": {"type": "string", "enum": ["left", "middle", "right"]},
-                    "dx": {"type": "integer"},
-                    "dy": {"type": "integer"},
-                    "key": {"type": "string"},
-                    "keys": {"type": "array", "items": {"type": "string"}},
-                    "hold_ms": {"type": "integer"},
-                    "duration_ms": {"type": "integer"},
-                    "release_inputs": {"type": "boolean"},
-                    "steps": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "keys": {"type": "array", "items": {"type": "string"}},
-                                "buttons": {
-                                    "type": "array",
-                                    "items": {"type": "string", "enum": ["left", "middle", "right"]},
-                                },
-                                "x": {"type": "integer"},
-                                "y": {"type": "integer"},
-                                "duration_ms": {"type": "integer"},
-                            },
-                            "required": ["duration_ms"],
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "additionalProperties": False,
-            },
+            "screen": {"type": "string", "enum": ["menu", "playing", "gameover"]},
+            "tool": {"type": "string", "enum": _TOOL_ENUM},
+            "params": _PARAMS_SCHEMA,
         },
         "required": ["screen", "tool", "params"],
         "additionalProperties": False,
     },
 }
+
+ACTION_JSON_SCHEMA_TURN1: dict[str, Any] = {
+    "name": "gga_action_turn1",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "pacing": {"type": "string", "enum": ["realtime", "turn_based"]},
+            "screen": {"type": "string", "enum": ["menu", "playing", "gameover"]},
+            "tool": {"type": "string", "enum": _TOOL_ENUM},
+            "params": _PARAMS_SCHEMA,
+        },
+        "required": ["pacing", "screen", "tool", "params"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _thumb64(jpeg_bytes: bytes) -> bytes:
+    return Image.open(io.BytesIO(jpeg_bytes)).convert("L").resize((64, 64), Image.Resampling.BILINEAR).tobytes()
+
+
+def _mad(a: bytes, b: bytes) -> float:
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def _changed_cells(a: bytes, b: bytes, delta: int = STUCK_CELL_DELTA) -> int:
+    return sum(1 for x, y in zip(a, b) if abs(x - y) >= delta)
+
+
+def _pick_motion_jpeg(
+    obs: Observation,
+    game_pacing: str | None,
+    ema_latency_s: float | None,
+    curr_thumb: bytes | None = None,
+) -> bytes | None:
+    if game_pacing != "realtime":
+        return None
+    if ema_latency_s is None or ema_latency_s > MOTION_MAX_EMA_S:
+        return None
+    prev_jpeg = (
+        obs.history[-1][1]
+        if obs.history
+        else (obs.frames[0][1] if len(obs.frames) >= 2 else None)
+    )
+    if prev_jpeg is None or prev_jpeg == obs.image:
+        return None
+    c_thumb = curr_thumb if curr_thumb is not None else _thumb64(obs.image)
+    diff = _mad(_thumb64(prev_jpeg), c_thumb)
+    if not (MOTION_DIFF_MIN <= diff <= MOTION_DIFF_MAX):
+        return None
+    return prev_jpeg
 
 
 def _encode_resized_jpeg_b64(jpeg_bytes: bytes, max_side: int = MAX_IMAGE_SIDE) -> str:
@@ -191,13 +238,18 @@ class Agent:
         self.client = OpenAI(base_url=self.base_url, api_key="EMPTY", timeout=30.0)
         print("[Agent] Connected to vLLM.", flush=True)
 
+        self.ema_latency_s: float | None = None
         self.last_elapsed = float("inf")
         self._reset_game_state()
 
     def _reset_game_state(self) -> None:
         self.turn = 0
+        self.game_pacing: str | None = None
+        self.active_program_total_s: float | None = 0.0
         self.recent_actions: list[str] = []
-        self.last_img_hash: str | None = None
+        self.last_decision_thumb: bytes | None = None
+        self.last_sent_tool: str | None = None
+        self.last_sent_summary: str | None = None
         self.unchanged_count = 0
 
     def _detect_new_or_restarted_game(self, obs: Observation) -> str | None:
@@ -208,6 +260,7 @@ class Agent:
             return "new_game"
         dropped = (obs.last_action or {}).get("dropped", [])
         if any(d.get("code") in ("reload", "relaunch") for d in dropped):
+            self.last_decision_thumb = None
             self.unchanged_count = 0
             self.recent_actions.append("GAME_RELOADED_TO_START")
             return "reloaded"
@@ -223,7 +276,7 @@ class Agent:
 
     def _build_dynamic_state(self, obs: Observation, event: str | None) -> str:
         parts = [
-            f"Time remaining: {obs.info.get('remaining_s', 0):.1f}s",
+            f"Time remaining: {obs.info.get('remaining_s', 0):.1f}s | Pacing: {self.game_pacing or 'unknown'}",
             f"Currently held: keys={obs.held.get('keys', [])}, buttons={obs.held.get('buttons', [])}, pointer={obs.held.get('pointer')}",
         ]
         if event == "reloaded":
@@ -234,69 +287,149 @@ class Agent:
             parts.append(f"Last action ({la.get('tool')}): {status}")
         if self.recent_actions:
             parts.append("Recent moves: " + " -> ".join(self.recent_actions[-MAX_HISTORY_TURNS:]))
-        if self.unchanged_count >= 2:
+        if self.unchanged_count == 1:
             parts.append(
-                f"Warning: Screen identical for {self.unchanged_count} turns. "
-                "Try Start/Play/OK/Space/Enter/R if on a menu/game-over, or pick a different direction."
+                f"Observation: {self.last_sent_summary or 'Last move'} produced almost no visual change."
+            )
+        elif self.unchanged_count >= 2:
+            parts.append(
+                f"Warning: Screen unchanged across {self.unchanged_count} moves ({self.last_sent_summary}). "
+                "Do NOT repeat the same move—pick another direction, or click Play/OK/Restart if on a menu/game-over."
             )
         return "\n".join(parts)
 
-    def _infer(self, obs: Observation, event: str | None) -> tuple[str, str, dict[str, Any], str]:
-        b64_img = _encode_resized_jpeg_b64(obs.image)
-        # Static brief placed BEFORE the changing image so vLLM prefix-caches system + brief.
+    def _infer(
+        self, obs: Observation, event: str | None, curr_thumb: bytes | None = None
+    ) -> tuple[str | None, str, str, dict[str, Any], bool, str]:
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": self._build_static_brief(obs)},
+        ]
+        prev_jpeg = _pick_motion_jpeg(obs, self.game_pacing, self.ema_latency_s, curr_thumb)
+        used_motion = prev_jpeg is not None
+        if prev_jpeg is not None:
+            prev_b64 = _encode_resized_jpeg_b64(prev_jpeg)
+            content.append({"type": "text", "text": "Previous frame (~200ms ago, for motion direction):"})
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}})
+            content.append({"type": "text", "text": "Current frame (NOW - aim/act on this frame):"})
+        curr_b64 = _encode_resized_jpeg_b64(obs.image)
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{curr_b64}"}})
+        content.append({"type": "text", "text": self._build_dynamic_state(obs, event)})
+
+        # Static brief stays BEFORE the changing images so vLLM prefix-caches system + brief.
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": self._build_static_brief(obs)},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}},
-                    {"type": "text", "text": self._build_dynamic_state(obs, event)},
-                ],
-            },
+            {"role": "user", "content": content},
         ]
+        schema = ACTION_JSON_SCHEMA_TURN1 if self.game_pacing is None else ACTION_JSON_SCHEMA
         resp = self.client.chat.completions.create(
             model=self.model_name,
             messages=messages,
-            response_format={"type": "json_schema", "json_schema": ACTION_JSON_SCHEMA},
+            response_format={"type": "json_schema", "json_schema": schema},
             temperature=0.0,
-            max_tokens=85,
+            max_tokens=90,
         )
         raw_text = resp.choices[0].message.content or ""
         parsed = json.loads(raw_text)
+        pacing = parsed.get("pacing")
         screen = str(parsed.get("screen", "playing"))
         tool = str(parsed["tool"])
         params = parsed.get("params") or {}
         if not isinstance(params, dict):
             raise ValueError(f"params must be a dict, got {type(params).__name__}")
-        return screen, tool, params, raw_text
+        return (str(pacing) if pacing in ("realtime", "turn_based") else None), screen, tool, params, used_motion, raw_text
 
     def step(self, obs: Observation, tools: list[ToolSpec]) -> Action:
         event = self._detect_new_or_restarted_game(obs)
         self.last_elapsed = obs.elapsed_s
         self.turn += 1
 
-        if obs.program_left_s > MIN_PROGRAM_LEFT_FOR_SKIP_S:
-            return Action("skip", {}, {"reason": "program_running", "left_s": round(obs.program_left_s, 3)})
+        if self.active_program_total_s is None:
+            self.active_program_total_s = obs.program_left_s
 
-        img_hash = hashlib.md5(obs.image).hexdigest()
-        if img_hash == self.last_img_hash:
+        curr_thumb = _thumb64(obs.image)
+
+        # Auto-upgrade turn_based -> realtime in pure Python (<0.5ms) if world moves while idle.
+        if (
+            self.game_pacing == "turn_based"
+            and obs.program_left_s == 0.0
+            and not obs.held.get("keys")
+            and not obs.held.get("buttons")
+            and len(obs.frames) >= 2
+            and _mad(_thumb64(obs.frames[0][1]), curr_thumb) > 3.0
+        ):
+            self.game_pacing = "realtime"
+
+        if obs.program_left_s > 0.0:
+            if self.game_pacing == "turn_based" or self.ema_latency_s is None:
+                lead_s = MIN_PROGRAM_LEFT_FOR_SKIP_S
+            else:
+                lead_s = min(0.85, max(MIN_PROGRAM_LEFT_FOR_SKIP_S, self.ema_latency_s * 0.85))
+                if self.active_program_total_s > 0.0:
+                    lead_s = min(lead_s, self.active_program_total_s * 0.55)
+            if obs.program_left_s > lead_s:
+                return Action(
+                    "skip",
+                    {},
+                    {
+                        "reason": "program_running",
+                        "left_s": round(obs.program_left_s, 3),
+                        "lead_s": round(lead_s, 3),
+                    },
+                )
+
+        last_ok = (obs.last_action or {}).get("ok", True)
+        last_dropped = bool((obs.last_action or {}).get("dropped"))
+        if (
+            self.last_decision_thumb is not None
+            and last_ok
+            and not last_dropped
+            and self.last_sent_tool not in (None, "wait", "skip", "move")
+            and _changed_cells(self.last_decision_thumb, curr_thumb) < STUCK_MIN_CHANGED
+        ):
             self.unchanged_count += 1
         else:
             self.unchanged_count = 0
-        self.last_img_hash = img_hash
+        self.last_decision_thumb = curr_thumb
 
         width = int(obs.info["width"])
         height = int(obs.info["height"])
 
         t0 = time.monotonic()
         try:
-            screen, tool, raw_params, raw_text = self._infer(obs, event)
+            pacing, screen, tool, raw_params, used_motion, raw_text = self._infer(obs, event, curr_thumb)
+            if pacing is not None:
+                self.game_pacing = pacing
             scaled_params = _scale_params(tool, raw_params, width, height)
             checked_params = validate(tool, scaled_params, width, height)
             latency_s = round(time.monotonic() - t0, 3)
-            self.recent_actions.append(f"[{screen}] {tool}({json.dumps(checked_params)})")
-            return Action(tool, checked_params, {"latency_s": latency_s, "screen": screen, "raw": raw_text[:300]})
+
+            total_call_s = latency_s + 0.04
+            if self.turn > 1:
+                sample = min(total_call_s, 3.0)
+                if self.ema_latency_s is None:
+                    self.ema_latency_s = sample
+                else:
+                    self.ema_latency_s = 0.7 * self.ema_latency_s + 0.3 * sample
+            if tool != "skip":
+                self.active_program_total_s = None
+
+            summary = f"{tool}({json.dumps(checked_params)})"
+            self.last_sent_tool = tool
+            self.last_sent_summary = summary
+            self.recent_actions.append(f"[{screen}] {summary}")
+            return Action(
+                tool,
+                checked_params,
+                {
+                    "latency_s": latency_s,
+                    "ema_s": round(self.ema_latency_s, 3) if self.ema_latency_s else None,
+                    "pacing": self.game_pacing,
+                    "screen": screen,
+                    "motion_frame": used_motion,
+                    "unchanged": self.unchanged_count,
+                    "raw": raw_text[:300],
+                },
+            )
         except Exception as exc:
             latency_s = round(time.monotonic() - t0, 3)
             self.recent_actions.append(f"ERROR:{type(exc).__name__}")
