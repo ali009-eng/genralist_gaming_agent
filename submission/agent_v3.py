@@ -17,7 +17,7 @@ from gga.protocol import Action, Observation, ToolSpec, validate
 
 DEFAULT_VLLM_URL = "http://127.0.0.1:8000/v1"
 DEFAULT_VLLM_MODEL = "qwen3-vl"
-MAX_IMAGE_SIDE_REALTIME = 560
+MAX_IMAGE_SIDE_REALTIME = 480
 MAX_IMAGE_SIDE_DETAIL = 768
 MAX_HISTORY_TURNS = 4
 MIN_PROGRAM_LEFT_FOR_SKIP_S = 0.15
@@ -27,6 +27,7 @@ MOTION_CELLS_MIN = 2
 MOTION_CELLS_MAX = 2500
 STUCK_CELL_DELTA = 8
 STUCK_MIN_CHANGED = 2
+BAN_CLEAR_MIN_CHANGED = 12
 
 SYSTEM_PROMPT = """You are playing a browser game from raw screenshots with a 0..1000 coordinate grid overlay (red crosshair = your last pointer action).
 Read Description, Controls, and the screenshot carefully, then output ONE compact single-line JSON action.
@@ -50,7 +51,7 @@ Rules:
 - If asked for "pacing", pick "realtime" for action/racing/shooting/dodging/platformer games or "turn_based" for turn-based/puzzle/board/slow strategy games.
 - If "screen" is "menu" or "gameover": follow Controls strictly (press Space/Enter/R if it says key; click the exact Play/OK button using the 0..1000 grid if it says click).
 - If "screen" is "playing": NEVER press start/restart keys unless Controls uses them in gameplay.
-  - For shooters/action games with movement + aiming/firing: use `sequence` combining `keys` + `buttons:["left"]` + `x,y` (e.g. 400-600ms) instead of single `click`s.
+  - For shooters/action games with movement + aiming/firing: use `sequence` combining `keys` (`w`/`a`/`s`/`d` to dodge) + `buttons:["left"]` + updated `x,y` aimed directly at the nearest target (400-600ms) instead of single `click`s.
   - For turn-based grid games: plan 1-3 safe steps toward items/goals and avoid walls.
   - NEVER repeat any action listed in BANNED.
 - ALL x, y, x2, y2 MUST be normalized integers 0..1000 matching the grid lines drawn on the image.
@@ -320,13 +321,21 @@ class Agent:
             f"Viewport: {info.get('width')}x{info.get('height')}"
         )
 
+    def _should_show_crosshair(self) -> bool:
+        return (
+            self.last_pointer_norm is not None
+            and (self.unchanged_count >= 1 or self.last_screen != "playing")
+        )
+
     def _build_dynamic_state(self, obs: Observation, event: str | None) -> str:
         parts = [
             f"Time remaining: {obs.info.get('remaining_s', 0):.1f}s | Pacing: {self.game_pacing or 'unknown'}",
             f"Currently held: keys={obs.held.get('keys', [])}, buttons={obs.held.get('buttons', [])}, pointer={obs.held.get('pointer')}",
         ]
-        if self.last_pointer_norm is not None:
-            parts.append(f"Red crosshair = last pointer at ({self.last_pointer_norm[0]}, {self.last_pointer_norm[1]}).")
+        if self._should_show_crosshair():
+            parts.append(
+                f"Red crosshair = last pointer at ({self.last_pointer_norm[0]}, {self.last_pointer_norm[1]})."
+            )
         if event == "reloaded":
             parts.append("Notice: The game reloaded back to its start screen.")
         if obs.last_action:
@@ -366,7 +375,7 @@ class Agent:
             obs.image,
             max_side=max_side,
             draw_overlay=True,
-            last_xy=self.last_pointer_norm,
+            last_xy=self.last_pointer_norm if self._should_show_crosshair() else None,
         )
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{curr_b64}"}})
         content.append({"type": "text", "text": self._build_dynamic_state(obs, event)})
@@ -433,19 +442,29 @@ class Agent:
 
         last_ok = (obs.last_action or {}).get("ok", True)
         last_dropped = bool((obs.last_action or {}).get("dropped"))
+        changed_cells = (
+            _changed_cells(self.last_decision_thumb, curr_thumb)
+            if self.last_decision_thumb is not None
+            else STUCK_MIN_CHANGED
+        )
         if (
             self.last_decision_thumb is not None
             and last_ok
             and not last_dropped
             and self.last_sent_tool not in (None, "wait", "skip", "move")
-            and _changed_cells(self.last_decision_thumb, curr_thumb) < STUCK_MIN_CHANGED
+            and changed_cells < STUCK_MIN_CHANGED
         ):
             self.unchanged_count += 1
             if self.last_sent_summary and self.last_sent_summary not in self.banned_actions:
                 self.banned_actions.append(self.last_sent_summary)
         else:
             self.unchanged_count = 0
-            self.banned_actions.clear()
+            # Only clear bans on a real visual change from a non-banned action (ignores fading error toasts).
+            if (
+                changed_cells >= BAN_CLEAR_MIN_CHANGED
+                and self.last_sent_summary not in self.banned_actions
+            ):
+                self.banned_actions.clear()
         self.last_decision_thumb = curr_thumb
 
         width = int(obs.info["width"])
@@ -474,6 +493,7 @@ class Agent:
             was_playing = self.last_screen == "playing"
             if self.last_screen is not None and is_playing != was_playing:
                 self.recent_actions.clear()
+                self.banned_actions.clear()
             self.last_screen = screen
 
             xy = _extract_last_xy(tool, raw_params)
